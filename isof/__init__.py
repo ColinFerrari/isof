@@ -58,7 +58,7 @@ from .writer import (
     sign_file,
 )
 
-__version__ = "0.4.0"
+__version__ = "1.3.0"
 __author__ = "Colin Ferrari"
 __all__ = [
     # Fonctions d'entrée principales | Main entry functions

@@ -5,6 +5,58 @@ All notable changes to `isof` are listed here.
 
 ---
 
+## [1.3.0] - 2026-12-08
+
+Numéro choisi au-dessus de 1.2.0, construite auparavant sous ce nom :
+pip retient toujours le numéro le plus élevé.
+Numbered above 1.2.0, previously built under that name: pip always picks the
+highest number.
+
+### Sécurité | Security
+
+- **La vérification de niveau 2 contrôle désormais la chaîne jusqu'à la
+  racine.** Jusqu'ici, l'AC émettrice embarquée dans un fichier n'était pas
+  rattachée à la Root CA : un fichier signé avec une autorité fabriquée par
+  n'importe qui passait pour « niveau 2 » au nom de n'importe quel
+  laboratoire. L'AC émettrice, embarquée ou non, doit maintenant être une
+  autorité émise par une racine de confiance.
+- **Certificats de confiance remplacés** par la Root CA et l'Issuing CA de
+  production. Le paquet embarquait une ancienne racine, distincte de celle
+  qui signe les certificats réellement délivrés.
+- `add_trust_root()` et `clear_trust_roots()` déclarent une racine
+  supplémentaire (PKI de test, déploiement souverain), qui remplace l'ancien
+  usage consistant à embarquer sa propre AC émettrice.
+
+### Corrigé | Fixed
+
+- **Nombres de la forme signée alignés sur le logiciel.** Le logiciel signe
+  `JSON.stringify`, qui écrit `0.00002` et `1` ; le paquet recalculait avec
+  `json.dumps`, qui écrit `2e-05` et `1.0`. Un fichier signé par le logiciel
+  et contenant une incertitude de 87Sr/86Sr, par exemple, échouait à la
+  vérification. Les fichiers signés par les versions antérieures
+  restent vérifiables.
+
+***
+
+- **Level 2 verification now checks the chain up to the root.** The Issuing
+  CA embedded in a file was not tied to the Root CA: a file signed with an
+  authority anyone could create passed as "level 2" in the name of any
+  laboratory. The Issuing CA, embedded or not, must now be a CA issued by a
+  trusted root.
+- **Trust certificates replaced** with the production Root CA and Issuing
+  CA. The package shipped an older root, distinct from the one that signs the
+  certificates actually issued.
+- `add_trust_root()` and `clear_trust_roots()` declare an extra root (test
+  PKI, sovereign deployment), replacing the former practice of embedding
+  one's own Issuing CA.
+- **Numbers in the signed form aligned with the software.** The software
+  signs `JSON.stringify`, which writes `0.00002` and `1`; the package
+  recomputed with `json.dumps`, which writes `2e-05` and `1.0`. A file signed
+  by the software containing, for instance, an 87Sr/86Sr uncertainty failed
+  verification. Files signed by earlier versions still verify.
+
+---
+
 ## [0.4.0] - 2026-07-03
 
 ### Ajouté | Added
