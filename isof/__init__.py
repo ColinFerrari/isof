@@ -46,7 +46,7 @@ from .models import (
     Signature,
 )
 from .parser import ISOfDocument, load_file, load_string
-from .signature import VerificationResult
+from .signature import VerificationResult, add_trust_root, clear_trust_roots
 from .writer import (
     make_geochem,
     make_isotope,
@@ -92,6 +92,8 @@ __all__ = [
     "Signature",
     "Encryption",
     "VerificationResult",
+    "add_trust_root",
+    "clear_trust_roots",
     # Exceptions
     "ISOfError",
     "ISOfParseError",

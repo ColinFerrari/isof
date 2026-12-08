@@ -54,6 +54,7 @@ from typing import Optional
 
 from .exceptions import ISOfSignatureError
 from .models import Signature
+from ._canon import canonicalize, canonicalize_legacy
 
 # Chemin vers les certificats de confiance embarqués dans le package.
 # On les embarque pour permettre la vérification offline, critique pour
@@ -121,23 +122,25 @@ def verify(raw_doc: dict, sig: Signature) -> VerificationResult:
 
 def _canonicalize(payload: dict) -> bytes:
     """
-    Sérialisation déterministe pour le hachage.
-
-    On utilise separators=(',', ':') pour correspondre exactement à
-    JSON.stringify(payload, null, 0) côté JavaScript.
-    Les clés ne sont pas triées ici, le JS ne les trie pas non plus
-    dans signDocument(). Si ce comportement change dans une future version
-    du format, ce sera indiqué dans la spec ISOF.
-    *******************************************************************
-    Deterministic serialization for hashing.
-
-    We use `separators=(',', ':')` to exactly match
-    `JSON.stringify(payload, null, 0)` on the JavaScript side.
-    The keys are not sorted here, nor is the JS sorted
-    in `signDocument()`. If this behavior changes in a future version
-    of the format, it will be specified in the ISOF specification.
+    Forme signée : celle de JSON.stringify côté logiciel (voir _canon.py).
+    Signed form: that of JSON.stringify on the software side (see _canon.py).
     """
-    return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return canonicalize(payload)
+
+
+def _formes(payload: dict):
+    """
+    Formes candidates, la canonique d'abord. La forme des versions antérieures
+    à 1.3.0 n'est essayée qu'ensuite, pour les fichiers qu'elles ont signés :
+    les deux décrivent les mêmes valeurs, le contrôle n'en est pas affaibli.
+    ***********************************************************************
+    Candidate forms, the canonical one first. The form of versions before
+    1.3.0 is only tried afterwards, for the files they signed: both describe
+    the same values, so the check is not weakened.
+    """
+    yield canonicalize(payload)
+    legacy = canonicalize_legacy(payload)
+    yield legacy
 
 
 def _verify_level1(raw_doc: dict, sig: Signature) -> VerificationResult:
@@ -150,9 +153,8 @@ def _verify_level1(raw_doc: dict, sig: Signature) -> VerificationResult:
         raise ISOfSignatureError("Signature niveau 1 sans champ 'hash'")
 
     payload = {block: raw_doc.get(block) for block in sig.scope}
-    computed = hashlib.sha256(_canonicalize(payload)).hexdigest()
 
-    if computed == sig.hash:
+    if any(hashlib.sha256(f).hexdigest() == sig.hash for f in _formes(payload)):
         return VerificationResult(
             valid=True, level=1, reason=None,
             signer=sig.signed_by, signed_at=sig.signed_at
@@ -226,7 +228,6 @@ def _verify_level2(raw_doc: dict, sig: Signature) -> VerificationResult:
     # Vérifier la signature ECDSA sur le payload canonicalisé
     # Verify the ECDSA signature on the canonicalized payload
     payload = {block: raw_doc.get(block) for block in sig.scope}
-    canonical_bytes = _canonicalize(payload)
 
     if not sig.hash:
         raise ISOfSignatureError("Level 2 signature without a 'hash' field (ECDSA signature)")
@@ -239,7 +240,14 @@ def _verify_level2(raw_doc: dict, sig: Signature) -> VerificationResult:
         except Exception:
             sig_bytes = bytes.fromhex(sig.hash)
         pub_key = lab_cert.public_key()
-        pub_key.verify(sig_bytes, canonical_bytes, ec.ECDSA(hashes.SHA256()))
+        for forme in _formes(payload):
+            try:
+                pub_key.verify(sig_bytes, forme, ec.ECDSA(hashes.SHA256()))
+                break
+            except InvalidSignature:
+                continue
+        else:
+            raise InvalidSignature()
     except InvalidSignature:
         return VerificationResult(
             valid=False, level=2,
@@ -262,28 +270,75 @@ def _verify_level2(raw_doc: dict, sig: Signature) -> VerificationResult:
     )
 
 
+# Racines supplémentaires, ajoutées par l'appelant : une PKI de test ou un
+# déploiement souverain ajoute ici sa propre racine. L'AC émettrice embarquée
+# dans un fichier ne vaut jamais ancre de confiance par elle-même.
+# ***************************************************************************
+# Extra roots, added by the caller: a test PKI or a sovereign deployment adds
+# its own root here. An Issuing CA embedded in a file is never a trust anchor
+# on its own.
+_EXTRA_ROOTS: list = []
+
+
+def add_trust_root(pem) -> None:
+    """
+    Ajoute une racine de confiance (texte PEM ou chemin vers un fichier PEM).
+    Adds a trust root (PEM text or path to a PEM file).
+    """
+    from cryptography.x509 import load_pem_x509_certificate
+
+    if isinstance(pem, Path) or (isinstance(pem, str) and "BEGIN CERTIFICATE" not in pem):
+        pem = Path(pem).read_text(encoding="utf-8")
+    _EXTRA_ROOTS.append(load_pem_x509_certificate(pem.encode()))
+
+
+def clear_trust_roots() -> None:
+    """Retire les racines ajoutées. | Removes the added roots."""
+    _EXTRA_ROOTS.clear()
+
+
+def _roots() -> list:
+    from cryptography.x509 import load_pem_x509_certificate
+
+    roots = list(_EXTRA_ROOTS)
+    if _ROOT_CA.exists():
+        roots.insert(0, load_pem_x509_certificate(_ROOT_CA.read_bytes()))
+    return roots
+
+
+def _is_ca(cert) -> bool:
+    from cryptography import x509
+
+    try:
+        return bool(cert.extensions.get_extension_for_class(x509.BasicConstraints).value.ca)
+    except x509.ExtensionNotFound:
+        return False
+
+
 def _verify_chain(lab_cert, issuing_cert_pem: str | None = None) -> None:
     """
-    Vérifie que le certificat laboratoire est bien signé par l'Issuing CA IsoFind.
+    Vérifie la chaîne racine -> AC émettrice -> certificat laboratoire.
 
-    Si issuing_cert_pem est fourni (chaîne embarquée dans le fichier), on l'utilise.
-    Sinon on charge l'Issuing CA depuis le dossier trust/ du package.
+    L'AC émettrice vient de la chaîne embarquée (index 1) si elle est fournie,
+    sinon du dossier trust/ du package. Dans les deux cas elle doit être une
+    autorité et avoir été émise par une racine de confiance : sans ce contrôle,
+    n'importe qui pouvait embarquer sa propre AC et produire un fichier
+    « niveau 2 » au nom de n'importe quel laboratoire.
 
-    On ne fait pas de validation CRL ici, les fichiers ISOF sont conçus pour
-    être vérifiables dans des environnements déconnectés. Si une révocation
-    est nécessaire, elle doit être gérée au niveau applicatif.
+    Pas de contrôle de révocation ici : les fichiers ISOF sont conçus pour être
+    vérifiables hors ligne. La révocation reste du ressort de l'application.
     **************************************************************************
-    Verify that the lab certificate is indeed signed by the IsoFind Issuing CA.
+    Verifies the chain root -> Issuing CA -> laboratory certificate.
 
-    If issuing_cert_pem is provided (chain embedded in the file), it is used.
-    Otherwise the Issuing CA is loaded from the package trust/ directory.
+    The Issuing CA comes from the embedded chain (index 1) when provided,
+    otherwise from the package trust/ directory. In both cases it must be a CA
+    and must have been issued by a trusted root: without this check, anyone
+    could embed their own CA and produce a "level 2" file in the name of any
+    laboratory.
 
-    CRL validation is not performed here; ISOF files are designed to be verifiable
-    in disconnected environments. If a revocation is necessary, it must be handled
-    at the application level.
+    No revocation check here: ISOF files are designed to be verifiable offline.
+    Revocation remains the application's responsibility.
     """
-    from cryptography.hazmat.primitives.asymmetric import ec
-    from cryptography.hazmat.primitives.hashes import SHA256
     from cryptography.x509 import load_pem_x509_certificate
 
     if issuing_cert_pem:
@@ -296,11 +351,22 @@ def _verify_chain(lab_cert, issuing_cert_pem: str | None = None) -> None:
             )
         issuing_cert = load_pem_x509_certificate(_ISSUING_CA.read_bytes())
 
+    if not _is_ca(issuing_cert):
+        raise ValueError("The issuing certificate is not a certification authority")
+
+    roots = _roots()
+    if not roots:
+        raise ISOfSignatureError(f"No trust root available ({_ROOT_CA}).")
+    for root in roots:
+        try:
+            issuing_cert.verify_directly_issued_by(root)
+            break
+        except Exception:
+            continue
+    else:
+        raise ValueError("The Issuing CA does not chain to a trusted IsoFind root")
+
     try:
-        issuing_cert.public_key().verify(
-            lab_cert.signature,
-            lab_cert.tbs_certificate_bytes,
-            ec.ECDSA(SHA256())
-        )
+        lab_cert.verify_directly_issued_by(issuing_cert)
     except Exception as e:
-        raise ValueError(f"The certificate is not signed by the Issuing CA IsoFind: {e}") from e
+        raise ValueError(f"The certificate is not signed by the Issuing CA: {e}") from e

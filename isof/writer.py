@@ -23,6 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Union
 
+from ._canon import canonicalize
 from .exceptions import ISOfSignatureError
 
 # Périmètre signé par défaut. Doit rester aligné avec ce que la vérification
@@ -231,11 +232,11 @@ def new_document(
 
 def _canonicalize(payload: dict) -> bytes:
     """
-    Sérialisation déterministe pour le hachage.
+    Sérialisation signée, identique à JSON.stringify du logiciel (voir _canon.py).
     ***********************************************************************
-    Deterministic serialization for hashing.
+    Signed serialization, identical to the software's JSON.stringify (see _canon.py).
     """
-    return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return canonicalize(payload)
 
 
 def _build_payload(document: dict, scope: Sequence[str]) -> dict:

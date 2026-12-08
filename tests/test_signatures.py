@@ -254,3 +254,49 @@ def test_signature_block_parsed_for_all_fixtures():
         doc = isof.load(fixture)
         assert doc.signature is not None, f"Signature absente dans {fixture.name}"
         assert doc.signature.level in (1, 2)
+
+
+# ---------------------------------------------------------------------------
+# Forme canonique : les nombres comme les écrit JSON.stringify du logiciel.
+# Canonical form: numbers as the software's JSON.stringify writes them.
+# ---------------------------------------------------------------------------
+
+import hashlib as _hashlib
+import json as _json
+
+from isof._canon import canonicalize as _canon, canonicalize_legacy as _legacy, js_number as _js
+
+
+def test_js_number_matches_ecmascript():
+    # Valeurs relevées avec node, JSON.stringify([...]).
+    cas = {0.00002: "0.00002", 1e-7: "1e-7", 2.5e-6: "0.0000025", 1.0: "1",
+           1e16: "10000000000000000", 1e21: "1e+21", 1.2345678901234568e20: "123456789012345680000",
+           -0.0: "0", 38.915: "38.915", 0.1: "0.1", -0.000001: "-0.000001"}
+    for v, attendu in cas.items():
+        assert _js(v) == attendu, (v, _js(v), attendu)
+
+
+def _doc_level1(forme):
+    samples = [{"id": "S1", "isotope_data": [{"system": "87Sr/86Sr", "ratio": 0.710248, "ratio_2se": 0.00002, "n_cycles": 1.0}]}]
+    payload = {"samples": samples, "methods": [], "purification": []}
+    return {
+        "isof_version": "1.3", "samples": samples, "methods": [], "purification": [],
+        "signature": {"level": 1, "algorithm": "SHA-256", "scope": ["samples", "methods", "purification"],
+                      "hash": _hashlib.sha256(forme(payload)).hexdigest(), "signed_at": "2026-12-08T00:00:00Z",
+                      "signed_by": "Demo Lab"},
+    }
+
+
+def test_small_numbers_signed_by_software_verify():
+    # Le logiciel hache 0.00002 et 1 ; le fichier qu'il écrit relit les mêmes valeurs.
+    doc = _doc_level1(_canon)
+    text = _canon(doc).decode("utf-8")
+    assert "0.00002" in text and "2e-05" not in text
+    _, parsed = load_string(text)
+    assert parsed.verify().valid is True
+
+
+def test_files_signed_by_previous_package_still_verify():
+    doc = _doc_level1(_legacy)
+    _, parsed = load_string(_json.dumps(doc, ensure_ascii=False))
+    assert parsed.verify().valid is True

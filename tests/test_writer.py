@@ -83,7 +83,13 @@ def demo_pki(tmp_path):
     key_path.write_text(_key_pem(lk))
     cert_path.write_text(_pem(lc))
     issuing_path.write_text(_pem(ic))
-    return {"key": str(key_path), "cert": str(cert_path), "issuing": str(issuing_path)}
+    root_path = tmp_path / "root_ca.pem"
+    root_path.write_text(_pem(rc))
+    # La racine de démonstration est déclarée comme ancre : l'AC émettrice
+    # embarquée n'est acceptée que parce qu'elle en descend.
+    isof.add_trust_root(str(root_path))
+    yield {"key": str(key_path), "cert": str(cert_path), "issuing": str(issuing_path), "root": str(root_path)}
+    isof.clear_trust_roots()
 
 
 @pytest.fixture
@@ -223,3 +229,29 @@ def test_builder_warns_and_drops_unknown_field():
 def test_sample_requires_id():
     with pytest.raises(isof.ISOfSignatureError):
         isof.make_sample("")
+
+
+def test_level2_rejects_issuing_ca_outside_trusted_roots(unsigned_document, tmp_path):
+    # Une AC fabriquée et embarquée dans le fichier ne doit pas suffire : sans
+    # ancre déclarée, la signature de niveau 2 est refusée.
+    rk = _key(); rc = _self_signed(rk, "Rogue Root")
+    ik = _key(); ic = _issue(ik, "Rogue Issuing CA", rk, rc, True)
+    lk = _key(); lc = _issue(lk, "IsoFind", ik, ic, False)
+    (tmp_path / "k.pem").write_text(_key_pem(lk))
+    (tmp_path / "c.pem").write_text(_pem(lc))
+    (tmp_path / "i.pem").write_text(_pem(ic))
+    signed = isof.sign_document(unsigned_document, level=2, signed_by="IsoFind",
+                                key_path=str(tmp_path / "k.pem"), cert_path=str(tmp_path / "c.pem"),
+                                issuing_cert_path=str(tmp_path / "i.pem"))
+    result = _verify(signed)
+    assert result.valid is False
+    assert "chain" in (result.reason or "").lower()
+
+
+def test_level2_rejects_leaf_certificate_used_as_issuing_ca(unsigned_document, demo_pki, tmp_path):
+    # Un certificat de laboratoire légitime ne peut pas servir d'AC émettrice.
+    lk = _key(); lc = _issue(lk, "Forged Lab", _key(), _self_signed(_key(), "x"), False)
+    signed = isof.sign_document(unsigned_document, level=2, signed_by="Forged Lab",
+                                key_path=demo_pki["key"], cert_path=demo_pki["cert"],
+                                issuing_cert_path=demo_pki["cert"])
+    assert _verify(signed).valid is False
